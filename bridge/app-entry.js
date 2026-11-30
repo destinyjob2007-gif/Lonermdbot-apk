@@ -13,6 +13,27 @@ if (!Promise.withResolvers) Promise.withResolvers = function () { let resolve, r
 if (!Array.prototype.toSorted) Object.defineProperty(Array.prototype, 'toSorted', { value: function (f) { return [...this].sort(f); }, writable: true, configurable: true });
 if (!Array.prototype.toReversed) Object.defineProperty(Array.prototype, 'toReversed', { value: function () { return [...this].reverse(); }, writable: true, configurable: true });
 
+// ---- nodejs-mobile has no ICU: TextDecoder with fatal/other encodings and buffer.transcode throw ERR_NO_ICU
+(() => {
+  const util = require('util'), buffer = require('buffer'), Orig = util.TextDecoder;
+  const map = (l) => { l = String(l || 'utf-8').toLowerCase(); return /latin1|iso-8859-1|us-ascii|ascii|windows-1252/.test(l) ? 'latin1' : /utf-?16/.test(l) ? 'utf16le' : 'utf8'; };
+  class SafeTextDecoder {
+    constructor(label, opts) {
+      this._enc = map(label);
+      try { this._d = new Orig(label, opts); } catch { try { this._d = new Orig(this._enc === 'utf16le' ? 'utf-16le' : 'utf-8'); } catch { this._d = null; } }
+    }
+    get encoding() { return this._enc === 'latin1' ? 'windows-1252' : this._enc === 'utf16le' ? 'utf-16le' : 'utf-8'; }
+    decode(input, o) {
+      if (input == null) return '';
+      if (this._d && this._enc !== 'latin1') return this._d.decode(input, o);
+      const b = Buffer.isBuffer(input) ? input : ArrayBuffer.isView(input) ? Buffer.from(input.buffer, input.byteOffset, input.byteLength) : Buffer.from(input);
+      return b.toString(this._enc);
+    }
+  }
+  util.TextDecoder = SafeTextDecoder; globalThis.TextDecoder = SafeTextDecoder;
+  try { buffer.transcode('a', 'utf8', 'utf16le'); } catch { buffer.transcode = (src, from, to) => Buffer.from(Buffer.from(src).toString(from === 'ucs2' ? 'utf16le' : from), to === 'ucs2' ? 'utf16le' : to); }
+})();
+
 delete process.env.TELEGRAM_BOT_TOKEN;      // the Telegram front end is not used inside the app
 process.env.LONER_APP = '1';
 
