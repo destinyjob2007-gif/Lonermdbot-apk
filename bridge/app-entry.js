@@ -6,6 +6,13 @@ const PORT = Number(process.argv[2]);
 const KEY = String(process.argv[3] || '');
 
 process.chdir(__dirname);
+
+// ---- small gaps between Node 18 (inside the app) and the newer Node the bot was written for
+if (!globalThis.crypto) globalThis.crypto = require('crypto').webcrypto;
+if (!Promise.withResolvers) Promise.withResolvers = function () { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+if (!Array.prototype.toSorted) Object.defineProperty(Array.prototype, 'toSorted', { value: function (f) { return [...this].sort(f); }, writable: true, configurable: true });
+if (!Array.prototype.toReversed) Object.defineProperty(Array.prototype, 'toReversed', { value: function () { return [...this].reverse(); }, writable: true, configurable: true });
+
 delete process.env.TELEGRAM_BOT_TOKEN;      // the Telegram front end is not used inside the app
 process.env.LONER_APP = '1';
 

@@ -38,6 +38,20 @@ jobs:
           npm install --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
           rm -rf node_modules/sharp node_modules/@img node_modules/sqlite3 node_modules/ffmpeg-static node_modules/@ffmpeg-installer node_modules/npm
           find node_modules \( -name '*.node' -o -name '*.map' -o -name '*.md' -o -name '*.markdown' \) -type f -delete
+          # Node 18 cannot require() ES-module packages (Node 22 can). Convert the Baileys fork to one CommonJS file.
+          BAI=node_modules/@whiskeysockets/baileys
+          if grep -q '"type": *"module"' "$BAI/package.json"; then
+            echo "Baileys is an ES module: bundling it to CommonJS"
+            npm install --prefix /tmp/esb --no-audit --no-fund esbuild@0.21.5
+            printf "export * from '@whiskeysockets/baileys';\nexport { default } from '@whiskeysockets/baileys';\n" > baileys-entry.mjs
+            /tmp/esb/node_modules/.bin/esbuild baileys-entry.mjs --bundle --platform=node --target=node18 --format=cjs \
+              --external:sharp --external:sqlite3 --external:jimp --external:link-preview-js --external:audio-decode \
+              --define:import.meta.url=__importMetaUrl --banner:js="const __importMetaUrl=require('url').pathToFileURL(__filename).href;" \
+              --log-level=warning --outfile="$BAI/index.cjs"
+            node -e "const f=process.argv[1]+'/package.json',p=require('./'+f);delete p.exports;delete p.type;p.main='./index.cjs';require('fs').writeFileSync(f,JSON.stringify(p,null,2))" "$BAI"
+            rm -f baileys-entry.mjs
+            ls -lh "$BAI/index.cjs"
+          fi
           grep -q '__LONER_API' index.js || printf '\nglobal.__LONER_API = { startWhatsAppBot, activeWhatsAppConnections };\n' >> index.js
           cp ../bridge/app-entry.js .
           rm -f ../bot.zip && zip -qr9 ../bot.zip .
