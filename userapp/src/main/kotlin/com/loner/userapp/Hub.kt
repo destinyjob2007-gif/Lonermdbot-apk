@@ -44,8 +44,8 @@ object Hub {
         BotRuntime.blocked.value = !r.optBoolean("allowed", true)
         val latest = r.optString("latestVersion", "")
         BotRuntime.updateNote.value =
-            if (latest.isNotBlank() && latest != BuildConfig.VERSION_NAME)
-                "A new version ($latest) is available. " + r.optString("updateUrl", "")
+            if (latest.isNotBlank() && (latest.toIntOrNull() ?: 0) > BuildConfig.VERSION_CODE)
+                "A new version is available. " + r.optString("updateUrl", "")
             else ""
     }
 

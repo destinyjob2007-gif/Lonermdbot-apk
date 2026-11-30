@@ -1,31 +1,33 @@
-# LONER HUB
+# LONER HUB (Telegram admin)
 
-The small server behind the LONER MD user app and the admin app.
-It stores: which phones are running the app (device, number, status, last seen), bug reports, and a few settings (announcement, update info).
+A tiny always-on server. The app talks to it; you run the whole admin panel from a Telegram bot.
+No `npm install` needed. Needs Node 22.5+.
 
-## Run it on your Pterodactyl panel
-1. Create a new server with the **Node.js** egg (Node 22 or newer, e.g. "Nodejs 24").
-2. Upload `server.js` and `package.json` (or push them to a GitHub repo and use the Git variables).
-3. Set the main file to `server.js`.
-4. Add a variable **ADMIN_TOKEN** - a long random secret (at least 16 characters). This is the password for the admin app. Keep it private.
-5. Start it. The console says `LONER HUB listening on :PORT`.
-6. Give the server a public address (a domain, or ngrok as before). Test: open `https://your-address/health` - it should show `{"ok":true}`.
+## Set up
+1. In Telegram open @BotFather -> /newbot -> copy the token. **Make a NEW bot** (the one your WhatsApp bot uses can't be shared).
+2. Open @userinfobot to get your numeric Telegram id.
+3. Run it (on your VPS):
 
-Back up `hub.db` now and then (Files tab): it holds all devices and reports.
+```bash
+export TELEGRAM_BOT_TOKEN="123456:ABC..."
+export ADMIN_IDS="your_telegram_id"
+node server.js
+```
+Keep it running with pm2: `npm i -g pm2 && pm2 start server.js --name loner-hub && pm2 save`
+(set the two variables with `pm2 start ... --update-env` or in an ecosystem file).
 
-## What the apps send (privacy)
-The user app must tell users, before first use, that it sends: the device model, app version, bot status, the paired WhatsApp number, and any bug report they choose to send (with the last log lines). Nothing else is sent.
+4. The phones must reach it over https. Easiest on your VPS:
+   - with a domain: `caddy reverse-proxy --from hub.yourdomain.com --to localhost:3000`
+   - without a domain: `cloudflared tunnel --url http://localhost:3000` (the link changes if it restarts, so a domain is better).
+5. Put that https address in the GitHub secret `HUB_URL` of the app repo and rebuild the app.
 
-## API (JSON)
-Device side (headers `X-Device-Id` and `Authorization: Bearer <device token>`):
-- `POST /api/register` {deviceId, model, android, appVersion} -> {token}
-- `POST /api/heartbeat` {number, status, botUptime, batteryOk, ...} -> {allowed, announcement, minVersion, latestVersion, updateUrl}
-- `POST /api/reports` {message, contact, logTail}
-- `GET /api/reports/mine`
+Open your bot in Telegram and send /start.
 
-Admin side (header `Authorization: Bearer <ADMIN_TOKEN>`):
-- `GET /api/admin/stats`
-- `GET /api/admin/devices?filter=active|blocked&q=search`, `GET /api/admin/devices/:id`
-- `POST /api/admin/devices/:id` {blocked, note}   (a blocked device stops its bot at the next heartbeat)
-- `GET /api/admin/reports?status=new`, `POST /api/admin/reports/:id` {status: new|seen|fixed|wontfix, reply}, `DELETE /api/admin/reports/:id`
-- `GET|POST /api/admin/settings` {announcement, minVersion, latestVersion, updateUrl}
+## What you get in Telegram
+Stats, online/all users (tap one to see phone, app version, bot status, battery setting, block/unblock, note),
+instant alerts for **new bug reports** (with logs, buttons: Seen / Fixed / Won't fix / Reply / Delete) and for **newly linked numbers**,
+announcement shown in every app, update info (/version 12 https://apk-link).
+
+Commands: /menu /stats /users /active /reports /user <id|number> /block <id|number> /unblock <id|number> /announce <text> /clearannounce /version <code> <url>
+
+Data is kept in `hub.db` (back it up).

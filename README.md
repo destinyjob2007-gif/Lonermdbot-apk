@@ -1,37 +1,28 @@
-# LONER MD apps (stage 1)
+# LONER MD app
 
 | Folder | What it is |
 |---|---|
-| `userapp/` | The app your users install: Start / Stop / Restart, link a number, keep-alive (foreground service + wake lock), announcements, bug reports, logs |
-| `adminapp/` | Your admin app: overview, active users, user list (block / note), bug reports (read, reply, mark fixed), announcements and update info |
-| `common/` | Shared look and the small web helper |
-| `hub/` | The server both apps talk to (run it on your Pterodactyl panel, see `hub/README.md`) |
+| `userapp/` | The Android app: power button, link number (pairing code), logs, bug reports, keep-alive (foreground service + wake lock), Node.js engine running your bot inside the app |
+| `bridge/` | `app-entry.js` (starts your bot inside the app) and `encrypt.js` (packs the bot into the app) |
+| `common/` | Shared look |
+| `hub/` | Small server + **your Telegram admin panel**. See `hub/README.md` |
 
-**Stage 1 does not include the bot engine yet.** The user app opens, registers with your server, shows the status, takes the number, and the report / announcement / admin features all work. Pressing Start shows "The bot engine is not included in this build yet". Stage 2 plugs Node (nodejs-mobile) and the LONER MD code into the `BotEngine` interface in `userapp/.../BotRuntime.kt`.
+There is no admin APK any more: everything (stats, users, block, bug reports with reply, announcements, update info) is in your Telegram bot.
 
-## Build the APKs on GitHub (no computer needed)
-1. Deploy `hub/` first and note its https address.
-2. Create a new **private** GitHub repo and push this whole folder to the `main` branch.
-3. In the repo: Settings > Secrets and variables > Actions > New repository secret:
-   - `HUB_URL` = your server address, e.g. `https://my-hub.example.com`
-4. Go to the **Actions** tab. The "Build APKs" run starts by itself on every push (or press "Run workflow").
-5. When it turns green, open the run and download the two artifacts: `LONER-MD-user-app` and `LONER-Admin-app`. Unzip each to get the `.apk`.
-6. Install the APKs on a phone (allow "install unknown apps" when asked).
+## How a build works
+The GitHub workflow checks out your private `LONER-MD` repo (branch `main`), installs its packages, removes the parts that cannot run on Android (sharp, sqlite3, ffmpeg binaries), packs and encrypts it into the APK, downloads Node for Android and builds `LONER-MD-app`. **Every push or manual run uses the newest bot code from GitHub.** Users install the new APK to get an update.
 
-If the run fails (red), open it, copy the error lines from the failed step and send them to me.
+## Secrets (repo > Settings > Secrets and variables > Actions)
+- `BOT_REPO_TOKEN` : fine-grained GitHub token, access to the `LONER-MD` repo only, permission Contents: read. (Make a NEW one, never reuse the one you pasted in chat.)
+- `HUB_URL` : https address of your hub (see `hub/README.md`)
+- Optional signing: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` (keep the key safe; without it updates need an uninstall).
 
-## Optional: your own signing key (so users can update without uninstalling)
-Without it the debug key is used: apps install fine, but a later version signed by a different key can't update over the old one.
-Make a key once (for example in Termux: `pkg install openjdk-17`), then:
-```
-keytool -genkeypair -v -keystore loner.jks -alias loner -keyalg RSA -keysize 2048 -validity 10000
-base64 -w0 loner.jks
-```
-Add these repository secrets: `KEYSTORE_BASE64` (the base64 text), `KEYSTORE_PASSWORD`, `KEY_ALIAS` (`loner`), `KEY_PASSWORD`. Keep `loner.jks` and its passwords safe: if you lose them, you can never update the app for existing users.
+## Build
+Actions tab > "Build LONER MD app" > Run workflow. Download the artifact `LONER-MD-app`, unzip, install the APK.
+To make the APK smaller you can build only for modern phones: add `-PABIS=arm64-v8a` to the gradle line in the workflow.
 
-## Admin app login
-Open **LONER Admin**, enter your server address and the `ADMIN_TOKEN` you set on the server.
-
-## Notes
-- The server address must be **https**. A normal domain or an ngrok address works.
-- The user app tells people what it sends (see the first screen). Keep that screen accurate if you add more data collection.
+## Known limits (be honest with users)
+- The engine is Node 18 (nodejs-mobile). If your Baileys fork needs Node 20+ it may refuse to start; the Logs screen shows why.
+- Commands that need `sharp`, `sqlite3` or the bundled ffmpeg (stickers from images, some media/AI image tools) cannot work on Android until they are rewritten without native code. Text commands, groups, `.saudio`, `.vv`, etc. do not need them.
+- "Encrypted" bot files are obfuscation only. Anything inside an APK can be extracted. Do not put secret API keys in the bot code.
+- Some phone makers (Xiaomi, Oppo, Vivo, Huawei, Samsung "sleeping apps") still kill background apps even with the battery setting allowed. The app shows a reminder; users may need to lock the app in recents.

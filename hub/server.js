@@ -1,9 +1,11 @@
 /**
- * LONER HUB - small backend for the LONER MD user app and the admin app.
- * No packages to install: uses Node's own http + node:sqlite (Node 22.5 or newer).
+ * LONER HUB - small backend for the LONER MD app. The whole admin panel lives in YOUR Telegram bot.
+ * No packages to install: uses Node's own http + fetch + node:sqlite (Node 22.5 or newer).
  *
  * Environment variables:
- *   ADMIN_TOKEN   (required) secret for the admin app. Long and random.
+ *   TELEGRAM_BOT_TOKEN  (required) token of a NEW bot from @BotFather (not the one your WhatsApp bot uses)
+ *   ADMIN_IDS           (required) your Telegram numeric id(s), comma separated. Get it from @userinfobot
+ *   TELEGRAM_API        (optional) Telegram API base, default https://api.telegram.org
  *   PORT          port to listen on (default 3000)
  *   DB_FILE       database file (default ./hub.db)
  *   ACTIVE_SECS   a device counts as "active" if it checked in within this many seconds (default 180)
@@ -13,9 +15,11 @@ const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 
 const PORT = Number(process.env.PORT || process.env.SERVER_PORT || 3000);
-const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
+const TG_API = (process.env.TELEGRAM_API || 'https://api.telegram.org').replace(/\/+$/, '');
+const ADMIN_IDS = (process.env.ADMIN_IDS || '').split(',').map((x) => x.trim()).filter(Boolean);
 const ACTIVE_SECS = Number(process.env.ACTIVE_SECS || 180);
-if (ADMIN_TOKEN.length < 16) { console.error('Set ADMIN_TOKEN (at least 16 characters) before starting.'); process.exit(1); }
+if (!TG_TOKEN || !ADMIN_IDS.length) { console.error('Set TELEGRAM_BOT_TOKEN and ADMIN_IDS before starting.'); process.exit(1); }
 
 const db = new DatabaseSync(process.env.DB_FILE || './hub.db');
 db.exec(`
@@ -34,6 +38,7 @@ CREATE INDEX IF NOT EXISTS idx_reports_created ON reports(created);
 
 const now = () => Math.floor(Date.now() / 1000);
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const esc = (v) => String(v ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const safeEq = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 const getSetting = (k, d = '') => db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value ?? d;
 const setSetting = (k, v) => db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k, String(v));
@@ -61,7 +66,6 @@ function readJson(req, max = 64 * 1024) {
   });
 }
 const clip = (v, n) => (v == null ? null : String(v).slice(0, n));
-const isAdmin = (req) => { const h = req.headers.authorization || ''; return h.startsWith('Bearer ') && safeEq(h.slice(7), ADMIN_TOKEN); };
 function device(req) {
   const id = clip(req.headers['x-device-id'], 64), tok = (req.headers.authorization || '').replace(/^Bearer /, '');
   if (!id || !tok) return null;
@@ -73,6 +77,10 @@ const publicDevice = (d) => ({
   botUptime: d.bot_uptime, batteryOk: d.battery_ok == null ? null : !!d.battery_ok,
   firstSeen: d.first_seen, lastSeen: d.last_seen, blocked: !!d.blocked, note: d.note, active: now() - d.last_seen <= ACTIVE_SECS
 });
+
+let tg = null;
+const notifyAdmins = (t, r) => tg ? tg.notifyAdmins(t, r) : Promise.resolve();
+const notifyReport = (id) => tg ? tg.notifyReport(id) : Promise.resolve();
 
 const routes = [];
 const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn });
@@ -94,6 +102,8 @@ route('POST', '/api/register', async (req, res, p, body, ip) => {
 route('POST', '/api/heartbeat', async (req, res, p, body, ip) => {
   const d = device(req); if (!d) return send(res, 401, { error: 'unknown device' });
   if (limited(ip, 'hb', 120, 60)) return send(res, 429, { error: 'slow down' });
+  const newNumber = clip(body.number, 24);
+  if (newNumber && newNumber !== d.number) notifyAdmins(`✅ <b>New number linked</b>\n+${esc(newNumber)}\n${esc(d.model || '?')} · app ${esc(d.app_version || '?')}`).catch(() => {});
   db.prepare('UPDATE devices SET model=?, android=?, app_version=?, number=?, status=?, bot_uptime=?, battery_ok=?, last_seen=? WHERE id=?')
     .run(clip(body.model, 80) ?? d.model, clip(body.android, 20) ?? d.android, clip(body.appVersion, 20) ?? d.app_version,
       clip(body.number, 24) ?? d.number, clip(body.status, 20) ?? d.status, Number.isFinite(body.botUptime) ? Math.floor(body.botUptime) : d.bot_uptime,
@@ -110,6 +120,7 @@ route('POST', '/api/reports', async (req, res, p, body, ip) => {
   const r = db.prepare('INSERT INTO reports(device_id,number,contact,message,log_tail,app_version,created) VALUES(?,?,?,?,?,?,?)')
     .run(d.id, d.number, clip(body.contact, 120), message, clip(body.logTail, 8000), d.app_version, now());
   send(res, 201, { id: Number(r.lastInsertRowid) });
+  notifyReport(Number(r.lastInsertRowid)).catch((e) => console.error('[hub] notify failed:', e.message));
 });
 
 // The user can see replies you wrote to their reports.
@@ -118,85 +129,6 @@ route('GET', '/api/reports/mine', async (req, res) => {
   const rows = db.prepare('SELECT id,message,status,reply,created FROM reports WHERE device_id=? ORDER BY id DESC LIMIT 30').all(d.id);
   send(res, 200, { reports: rows });
 });
-
-// ===================== admin side =====================
-const admin = (fn) => async (req, res, p, body, ip) => {
-  if (limited(ip, 'admin-auth', 60, 60)) return send(res, 429, { error: 'slow down' });
-  if (!isAdmin(req)) return send(res, 401, { error: 'wrong admin token' });
-  return fn(req, res, p, body, ip);
-};
-
-route('GET', '/api/admin/stats', admin(async (req, res) => {
-  const t = now(), one = (sql, ...a) => db.prepare(sql).get(...a).c;
-  send(res, 200, {
-    totalDevices: one('SELECT COUNT(*) c FROM devices'),
-    activeNow: one('SELECT COUNT(*) c FROM devices WHERE last_seen>=?', t - ACTIVE_SECS),
-    running: one("SELECT COUNT(*) c FROM devices WHERE status='running' AND last_seen>=?", t - ACTIVE_SECS),
-    paired: one("SELECT COUNT(*) c FROM devices WHERE number IS NOT NULL AND number<>''"),
-    newToday: one('SELECT COUNT(*) c FROM devices WHERE first_seen>=?', t - 86400),
-    newReports: one("SELECT COUNT(*) c FROM reports WHERE status='new'"),
-    blocked: one('SELECT COUNT(*) c FROM devices WHERE blocked=1'),
-    serverTime: t
-  });
-}));
-
-route('GET', '/api/admin/devices', admin(async (req, res) => {
-  const u = new URL(req.url, 'http://x'), q = (u.searchParams.get('q') || '').trim(), only = u.searchParams.get('filter');
-  let sql = 'SELECT * FROM devices', where = [], args = [];
-  if (q) { where.push('(number LIKE ? OR model LIKE ? OR id LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
-  if (only === 'active') { where.push('last_seen>=?'); args.push(now() - ACTIVE_SECS); }
-  if (only === 'blocked') where.push('blocked=1');
-  if (where.length) sql += ' WHERE ' + where.join(' AND ');
-  sql += ' ORDER BY last_seen DESC LIMIT 500';
-  send(res, 200, { devices: db.prepare(sql).all(...args).map(publicDevice) });
-}));
-
-route('GET', '/api/admin/devices/:id', admin(async (req, res, p) => {
-  const d = db.prepare('SELECT * FROM devices WHERE id=?').get(p.id);
-  if (!d) return send(res, 404, { error: 'not found' });
-  const reports = db.prepare('SELECT id,message,status,created FROM reports WHERE device_id=? ORDER BY id DESC LIMIT 20').all(d.id);
-  send(res, 200, { device: publicDevice(d), reports });
-}));
-
-// block / unblock / add a note. A blocked device is told "allowed:false" on its next heartbeat and stops its bot.
-route('POST', '/api/admin/devices/:id', admin(async (req, res, p, body) => {
-  const d = db.prepare('SELECT 1 FROM devices WHERE id=?').get(p.id);
-  if (!d) return send(res, 404, { error: 'not found' });
-  if (body.blocked != null) db.prepare('UPDATE devices SET blocked=? WHERE id=?').run(body.blocked ? 1 : 0, p.id);
-  if (body.note != null) db.prepare('UPDATE devices SET note=? WHERE id=?').run(clip(body.note, 500), p.id);
-  send(res, 200, { ok: true });
-}));
-
-route('GET', '/api/admin/reports', admin(async (req, res) => {
-  const u = new URL(req.url, 'http://x'), st = u.searchParams.get('status');
-  const rows = st
-    ? db.prepare('SELECT * FROM reports WHERE status=? ORDER BY id DESC LIMIT 200').all(st)
-    : db.prepare('SELECT * FROM reports ORDER BY id DESC LIMIT 200').all();
-  send(res, 200, { reports: rows });
-}));
-
-// mark as seen / fixed, and write a reply the user can read in the app
-route('POST', '/api/admin/reports/:id', admin(async (req, res, p, body) => {
-  const r = db.prepare('SELECT 1 FROM reports WHERE id=?').get(Number(p.id));
-  if (!r) return send(res, 404, { error: 'not found' });
-  if (body.status && ['new', 'seen', 'fixed', 'wontfix'].includes(body.status)) db.prepare('UPDATE reports SET status=? WHERE id=?').run(body.status, Number(p.id));
-  if (body.reply != null) db.prepare('UPDATE reports SET reply=? WHERE id=?').run(clip(body.reply, 2000), Number(p.id));
-  send(res, 200, { ok: true });
-}));
-
-route('DELETE', '/api/admin/reports/:id', admin(async (req, res, p) => {
-  db.prepare('DELETE FROM reports WHERE id=?').run(Number(p.id));
-  send(res, 200, { ok: true });
-}));
-
-// announcement shown inside every user's app, plus update info
-route('GET', '/api/admin/settings', admin(async (req, res) => {
-  send(res, 200, { announcement: getSetting('announcement'), minVersion: getSetting('minVersion'), latestVersion: getSetting('latestVersion'), updateUrl: getSetting('updateUrl') });
-}));
-route('POST', '/api/admin/settings', admin(async (req, res, p, body) => {
-  for (const k of ['announcement', 'minVersion', 'latestVersion', 'updateUrl']) if (body[k] != null) setSetting(k, clip(body[k], 1000));
-  send(res, 200, { ok: true });
-}));
 
 route('GET', '/health', async (req, res) => send(res, 200, { ok: true }));
 
@@ -218,3 +150,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 server.listen(PORT, '0.0.0.0', () => console.log(`LONER HUB listening on :${PORT}`));
+tg = require('./tg.js')({ db, now, esc, clip, getSetting, setSetting, ACTIVE_SECS, TG_TOKEN, TG_API, ADMIN_IDS });

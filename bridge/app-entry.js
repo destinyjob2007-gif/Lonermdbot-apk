@@ -1,0 +1,77 @@
+'use strict';
+/* Starts LONER MD inside the Android app and exposes a tiny control server on 127.0.0.1 for the app. */
+const http = require('http');
+const Module = require('module');
+const PORT = Number(process.argv[2]);
+const KEY = String(process.argv[3] || '');
+
+process.chdir(__dirname);
+delete process.env.TELEGRAM_BOT_TOKEN;      // the Telegram front end is not used inside the app
+process.env.LONER_APP = '1';
+
+// ---- native modules that cannot exist on Android: load normally if possible, else a harmless stand-in
+const NATIVE = new Set(['sharp', 'sqlite3', 'ffmpeg-static', '@ffmpeg-installer/ffmpeg']);
+const realLoad = Module._load;
+function standIn(name) {
+  if (name === 'ffmpeg-static') return '';
+  if (name === '@ffmpeg-installer/ffmpeg') return { path: '', version: '0' };
+  const fail = () => { throw new Error(`${name} is not available in the Android app`); };
+  const p = new Proxy(fail, { get: (t, k) => (k === 'then' || k === Symbol.toPrimitive ? undefined : p), apply: fail, construct: fail });
+  return p;
+}
+Module._load = function (request, parent, isMain) {
+  try { return realLoad.apply(this, arguments); }
+  catch (e) { if (NATIVE.has(request)) return standIn(request); throw e; }
+};
+
+// ---- log capture
+const ring = []; let seq = 0;
+const state = { ready: false, code: '', error: '' };
+const strip = (s) => String(s).replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/\r/g, '');
+function push(args) {
+  const text = strip(args.map((a) => (typeof a === 'string' ? a : (a && a.stack) || JSON.stringify(a))).join(' ')).trim();
+  if (!text) return;
+  for (const line of text.split('\n').slice(0, 6)) { ring.push({ s: ++seq, t: line.slice(0, 300) }); }
+  while (ring.length > 400) ring.shift();
+  if (text.includes('LONER MD BOT STARTED')) state.ready = true;
+}
+for (const k of ['log', 'info', 'warn', 'error']) {
+  const orig = console[k].bind(console);
+  console[k] = (...a) => { try { push(a); } catch {} orig(...a); };
+}
+console.clear = () => {};
+process.on('uncaughtException', (e) => { state.error = String(e && e.message || e); console.error('uncaught:', e); });
+process.on('unhandledRejection', (e) => { console.error('unhandled:', e); });
+
+// ---- control server
+const api = () => global.__LONER_API;
+const connected = () => { try { for (const s of api().activeWhatsAppConnections.values()) if (s && s.user) return true; } catch {} return false; };
+const readBody = (req) => new Promise((r) => { let b = ''; req.on('data', (c) => { b += c; if (b.length > 4096) req.destroy(); }); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch { r({}); } }); });
+const send = (res, code, o) => { const b = JSON.stringify(o); res.writeHead(code, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(b) }); res.end(b); };
+
+http.createServer(async (req, res) => {
+  if (req.headers['x-key'] !== KEY) return send(res, 403, { error: 'no' });
+  const u = new URL(req.url, 'http://x');
+  if (req.method === 'GET' && u.pathname === '/state') {
+    const since = Number(u.searchParams.get('since')) || 0;
+    return send(res, 200, { ready: state.ready, connected: connected(), code: state.code, error: state.error, logs: ring.filter((l) => l.s > since).slice(-80) });
+  }
+  if (req.method === 'POST' && u.pathname === '/pair') {
+    const { number } = await readBody(req);
+    if (!/^\d{8,16}$/.test(String(number || ''))) return send(res, 400, { error: 'bad number' });
+    if (!state.ready || !api()) return send(res, 503, { error: 'not ready' });
+    state.code = ''; state.error = '';
+    try {
+      await api().startWhatsAppBot(String(number), null, {
+        onCode: (c) => { state.code = String(c); console.log('Pairing code ready'); },
+        onError: (e) => { state.error = String(e && e.message || e); console.log('Pairing failed:', state.error); }
+      });
+      return send(res, 200, { ok: true });
+    } catch (e) { state.error = String(e.message || e); return send(res, 500, { error: state.error }); }
+  }
+  if (req.method === 'POST' && u.pathname === '/quit') { send(res, 200, { ok: true }); return setTimeout(() => process.exit(0), 100); }
+  send(res, 404, { error: 'not found' });
+}).listen(PORT, '127.0.0.1', () => {
+  console.log('Engine bridge ready, starting LONER MD...');
+  try { require('./index.js'); } catch (e) { state.error = String(e.message || e); console.error('Could not load the bot:', e); }
+});

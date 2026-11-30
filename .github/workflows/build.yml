@@ -1,4 +1,4 @@
-name: Build APKs
+name: Build LONER MD app
 
 on:
   push:
@@ -11,6 +11,44 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 1. your private bot repo (needs the BOT_REPO_TOKEN secret: a token that can read LONER-MD)
+      - uses: actions/checkout@v4
+        with:
+          repository: destinyjob2007-gif/LONER-MD
+          ref: main
+          token: ${{ secrets.BOT_REPO_TOKEN }}
+          path: bot-src
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+
+      # 2. Node for Android (nodejs-mobile)
+      - name: Download nodejs-mobile
+        run: |
+          curl -fL -o nm.zip https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-android.zip
+          mkdir -p userapp/libnode && unzip -q nm.zip -d userapp/libnode
+          ls userapp/libnode userapp/libnode/bin
+
+      # 3. install the bot's packages, drop what cannot run on Android, pack and encrypt
+      - name: Pack the bot
+        run: |
+          cd bot-src
+          rm -rf .git .github .env session userdata *.zip
+          npm install --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
+          rm -rf node_modules/sharp node_modules/@img node_modules/sqlite3 node_modules/ffmpeg-static node_modules/@ffmpeg-installer node_modules/npm
+          find node_modules \( -name '*.node' -o -name '*.map' -o -name '*.md' -o -name '*.markdown' \) -type f -delete
+          grep -q '__LONER_API' index.js || printf '\nglobal.__LONER_API = { startWhatsAppBot, activeWhatsAppConnections };\n' >> index.js
+          cp ../bridge/app-entry.js .
+          rm -f ../bot.zip && zip -qr9 ../bot.zip .
+          cd ..
+          KEY=$(openssl rand -hex 32)
+          mkdir -p userapp/src/main/assets
+          node bridge/encrypt.js bot.zip userapp/src/main/assets/bot.bin "$KEY"
+          echo "BUNDLE_KEY=$KEY" >> "$GITHUB_ENV"
+          echo "BUNDLE_ID=$(sha256sum userapp/src/main/assets/bot.bin | cut -c1-16)" >> "$GITHUB_ENV"
+          ls -lh bot.zip userapp/src/main/assets/bot.bin
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -20,8 +58,7 @@ jobs:
         with:
           gradle-version: 8.7
 
-      # Optional: sign with your own key so users can update the app without uninstalling.
-      # Add the 4 secrets listed in README.md. Without them the debug key is used.
+      # optional: your own signing key, so users can update without uninstalling
       - name: Prepare signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -33,23 +70,19 @@ jobs:
             echo "No keystore secret set: using the debug key."
           fi
 
-      - name: Build both apps
+      - name: Build the app
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: >
-          gradle --no-daemon :userapp:assembleRelease :adminapp:assembleRelease
+          gradle --no-daemon :userapp:assembleRelease
           -PHUB_URL="${{ secrets.HUB_URL }}"
+          -PBUNDLE_KEY="$BUNDLE_KEY" -PBUNDLE_ID="$BUNDLE_ID"
           -PVERSION_CODE=${{ github.run_number }}
           -PVERSION_NAME=1.0.${{ github.run_number }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: LONER-MD-user-app
+          name: LONER-MD-app
           path: userapp/build/outputs/apk/release/*.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LONER-Admin-app
-          path: adminapp/build/outputs/apk/release/*.apk

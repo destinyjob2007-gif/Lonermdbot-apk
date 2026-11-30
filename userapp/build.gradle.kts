@@ -12,6 +12,10 @@ android {
         targetSdk = 34
         versionCode = (project.findProperty("VERSION_CODE") ?: "1").toString().toInt()
         versionName = (project.findProperty("VERSION_NAME") ?: "1.0.0").toString()
+        buildConfigField("String", "BUNDLE_ID", "\"${(project.findProperty("BUNDLE_ID") ?: "").toString()}\"")
+        buildConfigField("String", "BUNDLE_KEY", "\"${(project.findProperty("BUNDLE_KEY") ?: "").toString()}\"")
+        ndk { abiFilters += (project.findProperty("ABIS") ?: "arm64-v8a,armeabi-v7a").toString().split(",") }
+        externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
         buildConfigField("String", "HUB_URL", "\"${(project.findProperty("HUB_URL") ?: "").toString().trimEnd('/')}\"")
     }
     signingConfigs {
@@ -32,6 +36,10 @@ android {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
+    sourceSets["main"].jniLibs.srcDirs("libnode/bin")   // libnode.so from nodejs-mobile (downloaded by the workflow)
+    androidResources { noCompress += "bin" }
+    packaging { jniLibs { useLegacyPackaging = true } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }

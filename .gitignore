@@ -7,3 +7,6 @@ local.properties
 *.keystore
 hub/*.db
 node_modules/
+userapp/libnode/
+userapp/src/main/assets/bot.bin
+bot-src/

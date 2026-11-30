@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "loner-apps"
-include(":common", ":userapp", ":adminapp")
+include(":common", ":userapp")
