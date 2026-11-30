@@ -44,6 +44,7 @@ jobs:
             echo "Baileys is an ES module: bundling it to CommonJS"
             npm install --prefix /tmp/esb --no-audit --no-fund esbuild@0.21.5
             printf "export * from '@whiskeysockets/baileys';\nexport { default } from '@whiskeysockets/baileys';\n" > baileys-entry.mjs
+            sed -i 's/^\( *\)const { code, contentText/\1let { code, contentText/' "$BAI/lib/Utils/rich-message-utils.js"
             /tmp/esb/node_modules/.bin/esbuild baileys-entry.mjs --bundle --platform=node --target=node18 --format=cjs \
               --external:sharp --external:sqlite3 --external:jimp --external:link-preview-js --external:audio-decode \
               --define:import.meta.url=__importMetaUrl --banner:js="const __importMetaUrl=require('url').pathToFileURL(__filename).href;" \
