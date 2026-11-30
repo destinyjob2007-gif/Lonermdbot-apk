@@ -1,0 +1,9 @@
+{
+  "name": "loner-hub",
+  "version": "1.0.0",
+  "description": "Backend for the LONER MD apps: device heartbeat, bug reports, admin control",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=22.5" },
+  "license": "MIT"
+}

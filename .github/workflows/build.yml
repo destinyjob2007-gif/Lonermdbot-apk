@@ -1,0 +1,55 @@
+name: Build APKs
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      # Optional: sign with your own key so users can update the app without uninstalling.
+      # Add the 4 secrets listed in README.md. Without them the debug key is used.
+      - name: Prepare signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/loner.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/loner.jks" >> "$GITHUB_ENV"
+          else
+            echo "No keystore secret set: using the debug key."
+          fi
+
+      - name: Build both apps
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: >
+          gradle --no-daemon :userapp:assembleRelease :adminapp:assembleRelease
+          -PHUB_URL="${{ secrets.HUB_URL }}"
+          -PVERSION_CODE=${{ github.run_number }}
+          -PVERSION_NAME=1.0.${{ github.run_number }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LONER-MD-user-app
+          path: userapp/build/outputs/apk/release/*.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LONER-Admin-app
+          path: adminapp/build/outputs/apk/release/*.apk
