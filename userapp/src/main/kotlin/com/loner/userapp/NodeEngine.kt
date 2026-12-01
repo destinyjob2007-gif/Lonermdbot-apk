@@ -117,6 +117,7 @@ class NodeEngine : BotEngine {
 
     private suspend fun crashed(app: Context, wasUp: Boolean) {
         unbind(app)
+        try { app.startService(Intent(app, NodeService::class.java).setAction(NodeService.ACTION_QUIT)) } catch (_: Throwable) {}
         val tail = try { File(app.filesDir, "engine.log").readLines().takeLast(12) } catch (_: Throwable) { emptyList() }
         tail.forEach { BotRuntime.log("engine: " + it.take(200)) }
         if (Prefs.wantRunning && restarts < 3) {
