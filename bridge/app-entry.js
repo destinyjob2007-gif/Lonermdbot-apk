@@ -101,5 +101,16 @@ http.createServer(async (req, res) => {
   send(res, 404, { error: 'not found' });
 }).listen(PORT, '127.0.0.1', () => {
   console.log('Engine bridge ready, starting LONER MD...');
+  // The bot does `makeWASocket = baileys.default`. The CommonJS copy of Baileys made at build time exports its
+  // functions by name, so on Node 18 `.default` is the whole module instead of the function. Fix that line once.
+  try {
+    const fs = require('fs'), f = require('path').join(__dirname, 'index.js');
+    const from = 'makeWASocket = baileys.default;';
+    let src = fs.readFileSync(f, 'utf8');
+    if (src.includes(from)) {
+      src = src.replace(from, "makeWASocket = typeof baileys.default === 'function' ? baileys.default : ((baileys.default && baileys.default.default) || baileys.makeWASocket);");
+      fs.writeFileSync(f, src);
+    }
+  } catch (e) { console.error('patch skipped:', e.message); }
   try { require('./index.js'); } catch (e) { state.error = String(e.message || e); console.error('Could not load the bot:', e); }
 });
